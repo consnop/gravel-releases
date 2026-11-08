@@ -1,8 +1,9 @@
 name: Sign Gravel
 
-# Picks up the newest unsigned build released by consnop/pebble-app-degoogled, waits for the owner's
-# approval (the "release" environment), signs it with the key in that environment's secrets, and
-# publishes the signed APK as a release here, which Obtainium follows.
+# Picks up the newest unsigned build released by consnop/pebble-app-degoogled and, if its patch id
+# is listed in approved-patches.txt, signs it with the key in the "release" environment's secrets
+# and publishes the signed APK as a release here, which Obtainium follows. New upstream versions
+# with already-approved patches go through on their own; changed patches wait for a commit here.
 #
 # Nothing from the build is executed here: the APK is only downloaded, signed and uploaded.
 
@@ -28,10 +29,15 @@ env:
 jobs:
   plan:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write
     outputs:
       release: ${{ steps.plan.outputs.release }}
       sign: ${{ steps.plan.outputs.sign }}
     steps:
+      - uses: actions/checkout@v4
+
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -45,9 +51,18 @@ jobs:
           fi
           [ -n "$release" ] || { echo "No unsigned release found."; echo "sign=false" >> "$GITHUB_OUTPUT"; exit 0; }
           sign=true
+          patch_id="${release##*-consnop-}"
           if gh release view "$release" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             sign=false
             echo "$release is already signed here."
+          elif ! sed 's/#.*//' approved-patches.txt | grep -qw -- "$patch_id"; then
+            sign=false
+            echo "::warning::$release has patch id $patch_id, which approved-patches.txt does not list; not signing."
+            title="Unapproved patches: $patch_id"
+            if ! gh issue list -R "$GITHUB_REPOSITORY" --state open --search "in:title \"$title\"" --json number --jq '.[].number' | grep -q .; then
+              gh issue create -R "$GITHUB_REPOSITORY" --title "$title" --body \
+                "\`$release\` was built with patches whose id \`$patch_id\` isn't in \`approved-patches.txt\`, so it wasn't signed. Review the patches on the fork's \`pipeline\` branch, then add the id to sign it." || true
+            fi
           fi
           { echo "release=$release"; echo "sign=$sign"; } >> "$GITHUB_OUTPUT"
           echo "### $release (sign: $sign)" >> "$GITHUB_STEP_SUMMARY"
@@ -56,7 +71,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.sign == 'true'
     runs-on: ubuntu-24.04
-    environment: release   # requires the owner's approval; holds the signing secrets
+    environment: release   # holds the signing secrets
     permissions:
       contents: write
     env:
