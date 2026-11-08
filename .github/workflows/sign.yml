@@ -76,14 +76,23 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |
           set -euo pipefail
+          echo "build-tools: $(ls "$ANDROID_HOME"/build-tools | tr '\n' ' ')"
           bt="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
+          echo "using $bt"
           ks="$RUNNER_TEMP/release.p12"
           trap 'rm -f "$ks"' EXIT
+          echo "secret lengths: keystore ${#KEYSTORE_B64}, password ${#KEYSTORE_PASSWORD}"
           printf '%s' "$KEYSTORE_B64" | base64 -d > "$ks"
+          echo "keystore decoded: $(stat -c %s "$ks") bytes"
           unsigned=$(ls in/*-unsigned.apk)
           mkdir out
           aligned="$RUNNER_TEMP/aligned.apk"
-          "$bt/zipalign" -c -P 16 4 "$unsigned" && cp "$unsigned" "$aligned" || "$bt/zipalign" -P 16 -f 4 "$unsigned" "$aligned"
+          if "$bt/zipalign" -c -P 16 4 "$unsigned"; then
+            cp "$unsigned" "$aligned"
+          else
+            "$bt/zipalign" -P 16 -f 4 "$unsigned" "$aligned"
+          fi
+          echo "signing"
           "$bt/apksigner" sign --ks "$ks" --ks-type PKCS12 --ks-key-alias gravel \
             --ks-pass env:KEYSTORE_PASSWORD --out "out/gravel-${RELEASE}.apk" "$aligned"
           "$bt/apksigner" verify --print-certs "out/gravel-${RELEASE}.apk" | grep -E "Signer #1 certificate (DN|SHA-256)"
