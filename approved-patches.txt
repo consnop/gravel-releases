@@ -1,3 +1,0 @@
-# Patch ids (the part after "-consnop-" in a build name) that may be signed and published.
-# One per line; each is the first 8 hex digits of sha256(cat patches/*.patch) on the fork's pipeline branch.
-ea50aad2  # 0001 combos
