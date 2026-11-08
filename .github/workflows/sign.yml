@@ -76,14 +76,10 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |
           set -euo pipefail
-          echo "build-tools: $(ls "$ANDROID_HOME"/build-tools | tr '\n' ' ')"
           bt="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
-          echo "using $bt"
           ks="$RUNNER_TEMP/release.p12"
           trap 'rm -f "$ks"' EXIT
-          echo "secret lengths: keystore ${#KEYSTORE_B64}, password ${#KEYSTORE_PASSWORD}"
           printf '%s' "$KEYSTORE_B64" | base64 -d > "$ks"
-          echo "keystore decoded: $(stat -c %s "$ks") bytes"
           unsigned=$(ls in/*-unsigned.apk)
           mkdir out
           aligned="$RUNNER_TEMP/aligned.apk"
@@ -92,10 +88,10 @@ jobs:
           else
             "$bt/zipalign" -P 16 -f 4 "$unsigned" "$aligned"
           fi
-          echo "signing"
           "$bt/apksigner" sign --ks "$ks" --ks-type PKCS12 --ks-key-alias gravel \
             --ks-pass env:KEYSTORE_PASSWORD --out "out/gravel-${RELEASE}.apk" "$aligned"
-          "$bt/apksigner" verify --print-certs "out/gravel-${RELEASE}.apk" | grep -E "Signer #1 certificate (DN|SHA-256)"
+          "$bt/apksigner" verify --print-certs "out/gravel-${RELEASE}.apk" > verify.txt
+          grep -i -E "certificate (DN|SHA-256)" verify.txt || cat verify.txt
           # sed reads the whole dump: cutting the pipe short would fail the step under pipefail
           "$bt/aapt2" dump badging "out/gravel-${RELEASE}.apk" | sed -n 1p | tee badging.txt
 
