@@ -1,0 +1,102 @@
+name: Sign Gravel
+
+# Picks up the newest unsigned build released by consnop/pebble-app-degoogled, waits for the owner's
+# approval (the "release" environment), signs it with the key in that environment's secrets, and
+# publishes the signed APK as a release here, which Obtainium follows.
+#
+# Nothing from the build is executed here: the APK is only downloaded, signed and uploaded.
+
+on:
+  schedule:
+    - cron: "7 6 * * *"
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Release of the fork to sign (default: its newest)"
+        required: false
+
+concurrency:
+  group: sign
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  SOURCE: consnop/pebble-app-degoogled
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+      sign: ${{ steps.plan.outputs.sign }}
+    steps:
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_RELEASE: ${{ inputs.release }}
+        run: |
+          set -euo pipefail
+          release="${INPUT_RELEASE:-}"
+          if [ -z "$release" ]; then
+            release=$(gh release list -R "$SOURCE" --exclude-drafts --limit 20 --json tagName,createdAt \
+              --jq 'sort_by(.createdAt) | reverse | .[].tagName' | grep -- '-consnop-' | head -1 || true)
+          fi
+          [ -n "$release" ] || { echo "No unsigned release found."; echo "sign=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          sign=true
+          if gh release view "$release" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            sign=false
+            echo "$release is already signed here."
+          fi
+          { echo "release=$release"; echo "sign=$sign"; } >> "$GITHUB_OUTPUT"
+          echo "### $release (sign: $sign)" >> "$GITHUB_STEP_SUMMARY"
+
+  sign:
+    needs: plan
+    if: needs.plan.outputs.sign == 'true'
+    runs-on: ubuntu-24.04
+    environment: release   # requires the owner's approval; holds the signing secrets
+    permissions:
+      contents: write
+    env:
+      RELEASE: ${{ needs.plan.outputs.release }}
+    steps:
+      - name: Download the unsigned APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download "$RELEASE" -R "$SOURCE" --pattern '*-unsigned.apk' --dir in
+          ls -la in
+
+      - name: Sign
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          bt="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
+          ks="$RUNNER_TEMP/release.p12"
+          trap 'rm -f "$ks"' EXIT
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$ks"
+          unsigned=$(ls in/*-unsigned.apk)
+          mkdir out
+          aligned="$RUNNER_TEMP/aligned.apk"
+          "$bt/zipalign" -c -P 16 4 "$unsigned" && cp "$unsigned" "$aligned" || "$bt/zipalign" -P 16 -f 4 "$unsigned" "$aligned"
+          "$bt/apksigner" sign --ks "$ks" --ks-type PKCS12 --ks-key-alias gravel \
+            --ks-pass env:KEYSTORE_PASSWORD --out "out/gravel-${RELEASE}.apk" "$aligned"
+          "$bt/apksigner" verify --print-certs "out/gravel-${RELEASE}.apk" | grep -E "Signer #1 certificate (DN|SHA-256)"
+          "$bt/aapt2" dump badging "out/gravel-${RELEASE}.apk" | head -n 1 | tee badging.txt
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          {
+            echo "Signed build of [\`$RELEASE\`](https://github.com/$SOURCE/releases/tag/$RELEASE)."
+            echo
+            echo '```'; cat badging.txt; echo '```'
+          } > notes.md
+          gh release create "$RELEASE" out/*.apk -R "$GITHUB_REPOSITORY" --title "Gravel $RELEASE" --notes-file notes.md
